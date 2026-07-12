@@ -16,6 +16,7 @@ import {
   ScheduleEventList,
   ManagedAppsSection,
   SettingsRadioGroup,
+  SilentPrintSection,
 } from '../../../components/settings';
 import { ManagedApp } from '../../../types/managedApps';
 import { Colors, Spacing, Typography } from '../../../theme';
@@ -984,7 +985,10 @@ const GeneralTab: React.FC<GeneralTabProps> = ({
           )}
         </SettingsSection>
       )}
-      
+
+      {/* Silent IPP Printing - WebView only (driverless, no dialog) */}
+      {displayMode === 'webview' && <SilentPrintSection />}
+
       {/* WebView Back Button - WebView only */}
       {displayMode === 'webview' && (
         <SettingsSection title="Web Navigation Button" icon="arrow-left-circle">

@@ -114,9 +114,14 @@ const KEYS = {
   URL_FILTER_SHOW_FEEDBACK: '@kiosk_url_filter_show_feedback',
   // PDF Viewer
   PDF_VIEWER_ENABLED: '@kiosk_pdf_viewer_enabled',
-  // Printing
+  // Printing (upstream: Android PrintManager, shows dialog)
   PRINT_ENABLED: '@kiosk_print_enabled',
   PRINT_PAPER_SIZE: '@kiosk_print_paper_size',
+  // Silent IPP printing (driverless, no dialog — for unattended kiosks)
+  SILENT_PRINT_ENABLED: '@kiosk_silent_print_enabled',
+  SILENT_PRINT_ADDRESS: '@kiosk_silent_print_address',
+  SILENT_PRINT_PORT: '@kiosk_silent_print_port',
+  SILENT_PRINT_COPIES: '@kiosk_silent_print_copies',
   // WebView Zoom Level
   WEBVIEW_ZOOM_LEVEL: '@kiosk_webview_zoom_level',
   // WebView Zoom Mode ('standard' = CSS zoom | 'fit' = viewport reflow, #188)
@@ -2145,6 +2150,80 @@ export const StorageService = {
     } catch (error) {
       console.error('Error getting print paper size:', error);
       return 'A4';
+    }
+  },
+
+  // ============ Silent IPP Printing ============
+
+  saveSilentPrintEnabled: async (value: boolean): Promise<void> => {
+    try {
+      await AsyncStorage.setItem(KEYS.SILENT_PRINT_ENABLED, JSON.stringify(value));
+    } catch (error) {
+      console.error('Error saving silent print enabled:', error);
+    }
+  },
+
+  getSilentPrintEnabled: async (): Promise<boolean> => {
+    try {
+      const value = await AsyncStorage.getItem(KEYS.SILENT_PRINT_ENABLED);
+      return value ? JSON.parse(value) : false;
+    } catch (error) {
+      console.error('Error getting silent print enabled:', error);
+      return false;
+    }
+  },
+
+  saveSilentPrintAddress: async (value: string): Promise<void> => {
+    try {
+      await AsyncStorage.setItem(KEYS.SILENT_PRINT_ADDRESS, value);
+    } catch (error) {
+      console.error('Error saving silent print address:', error);
+    }
+  },
+
+  getSilentPrintAddress: async (): Promise<string> => {
+    try {
+      const value = await AsyncStorage.getItem(KEYS.SILENT_PRINT_ADDRESS);
+      return value || '';
+    } catch (error) {
+      console.error('Error getting silent print address:', error);
+      return '';
+    }
+  },
+
+  saveSilentPrintPort: async (value: number): Promise<void> => {
+    try {
+      await AsyncStorage.setItem(KEYS.SILENT_PRINT_PORT, JSON.stringify(value));
+    } catch (error) {
+      console.error('Error saving silent print port:', error);
+    }
+  },
+
+  getSilentPrintPort: async (): Promise<number> => {
+    try {
+      const value = await AsyncStorage.getItem(KEYS.SILENT_PRINT_PORT);
+      return value ? JSON.parse(value) : 631;
+    } catch (error) {
+      console.error('Error getting silent print port:', error);
+      return 631;
+    }
+  },
+
+  saveSilentPrintCopies: async (value: number): Promise<void> => {
+    try {
+      await AsyncStorage.setItem(KEYS.SILENT_PRINT_COPIES, JSON.stringify(value));
+    } catch (error) {
+      console.error('Error saving silent print copies:', error);
+    }
+  },
+
+  getSilentPrintCopies: async (): Promise<number> => {
+    try {
+      const value = await AsyncStorage.getItem(KEYS.SILENT_PRINT_COPIES);
+      return value ? JSON.parse(value) : 1;
+    } catch (error) {
+      console.error('Error getting silent print copies:', error);
+      return 1;
     }
   },
 

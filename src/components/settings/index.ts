@@ -13,6 +13,8 @@ export { default as SettingsModeSelector } from './SettingsModeSelector';
 export { default as UrlListEditor } from './UrlListEditor';
 export { default as BackupRestoreSection } from './BackupRestoreSection';
 export { default as ManagedAppsSection } from './ManagedAppsSection';
+export { default as ClientCertSection } from './ClientCertSection';
+export { default as SilentPrintSection } from './SilentPrintSection';
 
 // URL Planner components
 export { default as DaySelector } from './DaySelector';
