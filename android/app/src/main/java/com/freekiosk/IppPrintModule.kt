@@ -15,6 +15,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import de.gmuth.ipp.attributes.DocumentFormat
 import de.gmuth.ipp.attributes.TemplateAttributes.copies
+import de.gmuth.ipp.client.IppConfig
 import de.gmuth.ipp.client.IppPrinter
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -23,6 +24,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.time.Duration
 
 /**
  * IppPrintModule — silent, driverless printing via IPP (IPP Everywhere).
@@ -72,7 +74,7 @@ class IppPrintModule(reactContext: ReactApplicationContext) :
     fun probePrinter(address: String, port: Int, promise: Promise) {
         Thread {
             try {
-                val printer = IppPrinter(uriFor(address, port))
+                val printer = IppPrinter(uriFor(address, port), ippConfig = IppConfig(timeout = IPP_TIMEOUT))
                 val formats = runCatching { printer.documentFormatSupported }.getOrDefault(emptyList())
                 val pdfAdvertised = formats.any { it.equals(MIME_PDF, ignoreCase = true) }
                 val jpegAdvertised = formats.any { it.equals(MIME_JPEG, ignoreCase = true) }
@@ -136,9 +138,24 @@ class IppPrintModule(reactContext: ReactApplicationContext) :
             promise.reject("NO_PRINTER", "Printer address is not configured")
             return
         }
+        // Phase 1 — connect and read capabilities. IppPrinter fetches printer attributes on
+        // construction, so this is where an asleep or absent printer fails, and it fails
+        // before any job exists. Reported separately from phase 2 precisely so the page can
+        // tell "nothing was submitted, safe to retry" from "a job may already be printing".
+        val printer = try {
+            IppPrinter(uriFor(address, port), ippConfig = IppConfig(timeout = IPP_TIMEOUT))
+        } catch (e: Exception) {
+            DebugLog.errorProduction(NAME, "IPP printer unreachable: ${e.message}")
+            promise.reject(reachabilityCode(e), e.message ?: "Printer unreachable", e)
+            return
+        }
+        // Reads the attributes already fetched during construction — no further network I/O.
+        val supported = runCatching { printer.documentFormatSupported }.getOrDefault(emptyList())
+
+        // Phase 2 — submit. Any failure past this point may leave a job in flight, so it must
+        // never be reported with a retryable code: re-posting would put a second copy in the
+        // tray. See useEstimatePrinter.js → RETRYABLE_PRINT_ERRORS.
         try {
-            val printer = IppPrinter(uriFor(address, port))
-            val supported = runCatching { printer.documentFormatSupported }.getOrDefault(emptyList())
             val supportsPdf = supported.any { it.equals(MIME_PDF, ignoreCase = true) }
             val supportsJpeg = supported.any { it.equals(MIME_JPEG, ignoreCase = true) }
             DebugLog.d(NAME, "Printer formats=$supported (pdf=$supportsPdf jpeg=$supportsJpeg)")
@@ -185,7 +202,7 @@ class IppPrintModule(reactContext: ReactApplicationContext) :
             })
         } catch (e: Exception) {
             DebugLog.errorProduction(NAME, "IPP print failed: ${e.message}")
-            promise.reject(reachabilityCode(e), e.message ?: "Print failed", e)
+            promise.reject("PRINT_FAILED", e.message ?: "Print failed", e)
         }
     }
 
@@ -272,6 +289,16 @@ class IppPrintModule(reactContext: ReactApplicationContext) :
         const val NAME = "IppPrintModule"
         private const val MIME_PDF = "application/pdf"
         private const val MIME_JPEG = "image/jpeg"
+
+        /**
+         * Caps both connect and read (gmuth applies IppConfig.timeout to both), replacing the
+         * library's 30s default. The page gives a job 45s before declaring the ack lost, so
+         * failing here first is what lets an unreachable printer come back as a coded
+         * PRINTER_UNREACHABLE the page can safely retry, rather than the two timers racing.
+         * Kept well above a rasterized invoice's submit time so a slow print is never
+         * mistaken for a sleeping printer.
+         */
+        private val IPP_TIMEOUT: Duration = Duration.ofSeconds(15)
         /** Render resolution for PDF→JPEG. 200dpi keeps invoice text crisp at a sane bitmap size. */
         private const val RENDER_DPI = 200
         private const val JPEG_QUALITY = 90

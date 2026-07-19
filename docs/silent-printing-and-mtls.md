@@ -74,12 +74,17 @@ window.addEventListener('fk-print-result', (e) => {
 
 `error` is one of:
 
-| Code | Meaning |
-|---|---|
-| `NO_PRINTER` | Silent printing disabled or no address configured |
-| `BAD_PDF` | Missing / undecodable PDF bytes |
-| `PRINTER_UNREACHABLE` | Could not connect to the printer (host/timeout) |
-| `IPP_ERROR` | Printer reachable but rejected the job |
+| Code | Meaning | Safe for the page to retry? |
+|---|---|---|
+| `NO_PRINTER` | Silent printing disabled or no address configured | No — no wait will configure a printer |
+| `BAD_PDF` | Missing / undecodable PDF bytes | No — the same bytes will fail again |
+| `PRINTER_UNREACHABLE` | Could not connect to the printer (host/timeout) | **Yes** — raised before any job is submitted |
+| `PRINT_FAILED` | Printer was reached, but the job failed once submitted | No — a job may still be in flight |
+| `IPP_ERROR` | Printer reachable but advertises no format we can send | No |
+
+Only `PRINTER_UNREACHABLE` is retryable, and that is a contract rather than a description. `submit()` is split into two phases: connecting and reading capabilities (where an asleep printer fails, before a job exists) rejects with `PRINTER_UNREACHABLE`, while everything from `printJob` onward rejects with `PRINT_FAILED`. Reporting a post-submit failure as `PRINTER_UNREACHABLE` would make the page re-post a job the printer may still be printing, putting a second physical copy in the tray. If you add an error path, put it on the correct side of that line. `submit()` is shared by both the silent-print bridge and the settings **Test Print** button, so both surface these same two-phase codes.
+
+`IppConfig.timeout` is pinned to 15s (gmuth applies it to both connect and read, and defaults to 30s). The page waits 45s before declaring an ack lost, so the native side is guaranteed to fail first and return a code the page can act on, rather than the two timers racing.
 
 On failure the device also shows a brief toast. **A print dialog is never opened** — unsuitable for an unattended kiosk. The page owns any fallback.
 
