@@ -24,10 +24,16 @@ export interface IppProbeResult {
 /**
  * Coded error reasons a print/probe can reject with. Mirrors the native module and the
  * `fk-print-result` bridge contract surfaced to the acomfence page.
+ *
+ * The page retries `PRINTER_UNREACHABLE` and nothing else, so the split between it and
+ * `PRINT_FAILED` is load-bearing rather than cosmetic: the former is only raised before
+ * a job is handed to the printer, the latter once one may already be in flight. Widening
+ * what may reject with `PRINTER_UNREACHABLE` risks printing a second physical copy.
  */
 export type IppErrorCode =
   | 'NO_PRINTER'
   | 'PRINTER_UNREACHABLE'
+  | 'PRINT_FAILED'
   | 'IPP_ERROR'
   | 'BAD_PDF';
 
