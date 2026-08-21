@@ -44,7 +44,12 @@ class BootLockActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var startTime = 0L
-    private var mainActivityLaunched = false
+
+    /** How many times we have asked Android to start MainActivity. Diagnostics only. */
+    private var launchAttempts = 0
+
+    /** True once the boot apps have been kicked off, so retries do not relaunch them. */
+    private var bootAppsStarted = false
 
     // ────────────────────────────────────────────────────────────────────
     // Lifecycle
@@ -52,6 +57,23 @@ class BootLockActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Never cover a secure keyguard while the user is still locked.
+        //
+        // This activity draws over the keyguard and enters lock-task, so on an FBE device with a
+        // PIN/pattern/password it would prevent the user from ever reaching credential entry. CE
+        // storage would then stay locked, and MainActivity — not being directBootAware — would be
+        // permanently unresolvable, leaving the device on "Starting kiosk…" indefinitely.
+        //
+        // BootReceiver already declines to start us in that case, but the decision there is made
+        // from a DE flag that an older build may have written, so re-check here and bail out.
+        // Once the user unlocks, BOOT_COMPLETED fires and FreeKiosk starts through the normal path.
+        if (isLockedBehindSecureKeyguard()) {
+            BootTrace.log(TAG, "Secure keyguard active and user still locked — finishing so the user can unlock")
+            BootTrace.flush(this)
+            finish()
+            return
+        }
 
         // Keep screen on & make full-screen immediately
         window.addFlags(
@@ -73,7 +95,7 @@ class BootLockActivity : Activity() {
         setContentView(R.layout.activity_boot_lock)
         hideSystemUI()
 
-        DebugLog.d(TAG, "onCreate — attempting immediate lock-task")
+        BootTrace.log(TAG, "onCreate — attempting immediate lock-task")
 
         // Enter lock-task mode right away (Device Owner path)
         enterLockTaskIfDeviceOwner()
@@ -91,15 +113,53 @@ class BootLockActivity : Activity() {
         handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
     }
 
+    /**
+     * BootReceiver starts this activity again at BOOT_COMPLETED, after having already started it
+     * at LOCKED_BOOT_COMPLETED. Because it is singleTask, that second start does not re-run
+     * onCreate — it brings the existing instance back to the front, potentially on top of a
+     * MainActivity that has just come up.
+     *
+     * Previously there was no onNewIntent at all, so the boot lock screen simply stole focus back
+     * and then waited for a poll to notice. Now, if MainActivity is already running we get out of
+     * its way immediately.
+     */
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (MainActivity.isRunning) {
+            BootTrace.log(TAG, "onNewIntent: MainActivity already running — finishing instead of stealing focus")
+            finish()
+        } else {
+            BootTrace.log(TAG, "onNewIntent: MainActivity not up yet — continuing to wait")
+        }
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
         super.onDestroy()
-        DebugLog.d(TAG, "onDestroy")
+        BootTrace.log(TAG, "onDestroy after $launchAttempts launch attempt(s)")
+        BootTrace.flush(this)
     }
 
     // ────────────────────────────────────────────────────────────────────
     // Lock-task
     // ────────────────────────────────────────────────────────────────────
+
+    /**
+     * True when a secure credential is configured *and* the user has not unlocked yet — i.e. the
+     * keyguard still needs the screen so CE storage can be unlocked.
+     */
+    private fun isLockedBehindSecureKeyguard(): Boolean {
+        return try {
+            val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            val userManager = getSystemService(Context.USER_SERVICE) as android.os.UserManager
+            keyguard.isDeviceSecure && !userManager.isUserUnlocked
+        } catch (e: Exception) {
+            // If we cannot tell, prefer the historical behaviour (lock the device) — failing open
+            // here would reopen the #98 window on every device.
+            DebugLog.errorProduction(TAG, "Could not determine keyguard state: ${e.message}")
+            false
+        }
+    }
 
     private fun enterLockTaskIfDeviceOwner() {
         try {
@@ -150,7 +210,7 @@ class BootLockActivity : Activity() {
             }
 
             startLockTask()
-            DebugLog.d(TAG, "Lock-task started with whitelist: ${unique.toList()}")
+            BootTrace.log(TAG, "Lock-task started with whitelist: ${unique.toList()}")
         } catch (e: Exception) {
             DebugLog.errorProduction(TAG, "Failed to enter lock-task: ${e.message}")
         }
@@ -161,9 +221,12 @@ class BootLockActivity : Activity() {
     // ────────────────────────────────────────────────────────────────────
 
     private fun launchMainActivity() {
-        // Launch managed apps with launchOnBoot=true in the background first
-        launchBackgroundBootApps()
+        launchAttempts++
 
+        // MainActivity goes first. Previously the boot apps were launched before it, on the main
+        // thread, with a 500ms sleep per app — delaying the thing we are actually waiting for and
+        // risking an ANR. Now MainActivity is requested immediately and the boot apps follow on a
+        // background thread, once.
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -171,13 +234,34 @@ class BootLockActivity : Activity() {
                          Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra("from_boot_lock", true)
             }
+            // Probe resolution explicitly before starting. If this reports NULL while the
+            // manifest plainly declares MainActivity, the fault is in PackageManager's live
+            // snapshot rather than in anything the app is doing — which is otherwise very hard
+            // to tell apart from a launch that simply failed.
+            val resolved = packageManager.resolveActivity(intent, 0)
+            BootTrace.log(
+                TAG,
+                "resolveActivity(MainActivity) -> ${resolved?.activityInfo?.name ?: "NULL (unresolvable)"}",
+            )
+
             startActivity(intent)
-            mainActivityLaunched = true
-            DebugLog.d(TAG, "Launched MainActivity")
+            BootTrace.log(TAG, "startActivity(MainActivity) accepted (attempt $launchAttempts)")
         } catch (e: Exception) {
             // MainActivity is NOT directBootAware; at LOCKED_BOOT_COMPLETED time, Android
             // will throw because CE storage is still locked. We'll retry in the poll loop.
-            DebugLog.d(TAG, "Failed to launch MainActivity (CE may be locked, will retry): ${e.message}")
+            // Recorded unconditionally: this is the failure that produced a silent 2-minute hang.
+            // The exception class matters — ActivityNotFoundException means Android could not
+            // resolve the component at all, which is a very different fault from a SecurityException.
+            BootTrace.log(
+                TAG,
+                "FAILED to launch MainActivity (attempt $launchAttempts): " +
+                    "${e.javaClass.simpleName}: ${e.message}",
+            )
+        }
+
+        if (!bootAppsStarted) {
+            bootAppsStarted = true
+            Thread { launchBackgroundBootApps() }.start()
         }
     }
 
@@ -220,26 +304,43 @@ class BootLockActivity : Activity() {
             val elapsed = System.currentTimeMillis() - startTime
             pollCount++
 
+            // Persist the trace as we go: external storage is usually not mounted yet when the
+            // earliest events are recorded, so retry the write on every poll.
+            BootTrace.flush(this@BootLockActivity)
+
             // Safety timeout
             if (elapsed >= MAX_WAIT_MS) {
-                DebugLog.d(TAG, "Timeout reached — finishing BootLockActivity")
+                BootTrace.log(
+                    TAG,
+                    "TIMEOUT after ${elapsed}ms — MainActivity never reached onResume " +
+                        "($launchAttempts launch attempts). Releasing the boot lock screen.",
+                )
+                BootTrace.flush(this@BootLockActivity)
                 finish()
                 return
             }
 
             // Check if MainActivity is in the foreground (React Native loaded)
             if (isMainActivityReady()) {
-                DebugLog.d(TAG, "MainActivity is ready after ${elapsed}ms — finishing")
+                BootTrace.log(TAG, "MainActivity is ready after ${elapsed}ms — finishing")
+                BootTrace.flush(this@BootLockActivity)
                 finish()
                 return
             }
 
-            // If the initial launchMainActivity() failed (e.g. CE was locked at
-            // LOCKED_BOOT_COMPLETED time), retry every 5 seconds. Once CE unlocks —
-            // which happens either automatically (no lock screen) or when BOOT_COMPLETED
-            // fires — the retry will succeed and MainActivity will load normally.
-            if (!mainActivityLaunched && pollCount % 5 == 0) {
-                DebugLog.d(TAG, "Retrying MainActivity launch (CE storage may now be available, elapsed=${elapsed}ms)")
+            // Retry every 5 seconds for as long as MainActivity is not up.
+            //
+            // This used to be gated on a one-shot `!mainActivityLaunched` flag that was set as
+            // soon as startActivity() returned without throwing. That only proved the launch
+            // *request* was accepted — so if MainActivity was launched once and then died
+            // (crash, low-memory kill, or an unresolvable component), the flag stayed true, the
+            // retry never fired again, and the device sat on "Starting kiosk…" until the timeout.
+            // Keying off actual liveness means a dead MainActivity gets relaunched.
+            if (pollCount % 5 == 0) {
+                BootTrace.log(
+                    TAG,
+                    "MainActivity not up after ${elapsed}ms — retrying launch (attempt ${launchAttempts + 1})",
+                )
                 launchMainActivity()
             }
 
@@ -248,26 +349,16 @@ class BootLockActivity : Activity() {
     }
 
     /**
-     * Heuristic: MainActivity is "ready" when it has entered lock-task mode itself.
-     * Since both activities are in the same package, the lock-task persists seamlessly.
-     * We check the activity manager's lock-task state — if lock-task is still active
-     * and we're no longer the foreground activity, MainActivity has taken over.
+     * MainActivity is "ready" once it has actually reached onResume, which it reports via
+     * [MainActivity.isRunning]. Both activities share a process, so the flag is directly readable.
+     *
+     * This replaces the previous heuristic `lockTaskActive && !hasWindowFocus()`, which was
+     * unsound in both directions: any window stealing focus satisfied it (a runtime-permission
+     * dialog, a system dialog, or one of the boot apps launched below), causing BootLockActivity
+     * to finish() and release the lock screen before React Native had loaded — exactly the gap
+     * #98 was meant to close.
      */
-    private fun isMainActivityReady(): Boolean {
-        return try {
-            val am = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            // If lock task mode is active and our activity is not the resumed one,
-            // it means MainActivity has taken over.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val lockTaskMode = am.lockTaskModeState
-                lockTaskMode != android.app.ActivityManager.LOCK_TASK_MODE_NONE && !hasWindowFocus()
-            } else {
-                !hasWindowFocus()
-            }
-        } catch (e: Exception) {
-            false
-        }
-    }
+    private fun isMainActivityReady(): Boolean = MainActivity.isRunning
 
     // ────────────────────────────────────────────────────────────────────
     // AsyncStorage helpers (same pattern as BootReceiver — direct SQLite)

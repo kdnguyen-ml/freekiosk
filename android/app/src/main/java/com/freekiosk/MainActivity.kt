@@ -47,6 +47,19 @@ class MainActivity : ReactActivity() {
     // Flag to prevent processing the same ADB config intent twice
     @Volatile
     var lastProcessedAdbIntent: Long = 0
+
+    /**
+     * True once MainActivity has actually reached onResume, false again once it is destroyed.
+     * [BootLockActivity] polls this to decide whether React Native really took over, instead of
+     * inferring it from window focus (which any system dialog could satisfy) or from a one-shot
+     * "we called startActivity" boolean (which stays true even if MainActivity later dies).
+     *
+     * Both activities live in the same process, so this is a valid cross-activity signal. If the
+     * process is killed the static resets to false, which is exactly the semantics we want —
+     * BootLockActivity will then resume retrying the launch.
+     */
+    @Volatile
+    var isRunning = false
   }
 
   private lateinit var devicePolicyManager: DevicePolicyManager
@@ -544,6 +557,9 @@ class MainActivity : ReactActivity() {
 
   override fun onResume() {
     super.onResume()
+
+    // Signals BootLockActivity that React Native has genuinely taken over (see [isRunning]).
+    isRunning = true
 
     readExternalAppConfig()
     
@@ -1833,6 +1849,10 @@ class MainActivity : ReactActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
+
+    // Clear the liveness signal so a BootLockActivity still polling resumes retrying.
+    isRunning = false
+
     disableKioskRestrictions()
     
     // Stop KioskWatchdogService if kiosk mode was intentionally disabled (#96 fix)
