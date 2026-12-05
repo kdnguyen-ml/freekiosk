@@ -31,6 +31,8 @@ class MainApplication : Application(), ReactApplication {
           add(BlockingOverlayPackage())
           add(AutoBrightnessPackage())
           add(PrintPackage())
+          add(IppPrintPackage())
+          add(ClientCertPackage())
           add(AccessibilityPackage())
           add(FilePickerPackage())
           add(WifiControlPackage())
@@ -45,5 +47,7 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
+    // Install the app-side mTLS client-certificate resolver into the patched WebView client.
+    ClientCertResolverImpl.register()
   }
 }

@@ -10,6 +10,7 @@ import {
   ScrollView,
   Linking,
   NativeModules,
+  ToastAndroid,
   findNodeHandle
 } from 'react-native';
 
@@ -21,6 +22,8 @@ import { WebView } from 'react-native-webview';
 import type { WebViewErrorEvent, ShouldStartLoadRequest, WebViewRenderProcessGoneEvent } from 'react-native-webview/lib/WebViewTypes';
 import { useNavigation } from '@react-navigation/native';
 import PrintModule from '../utils/PrintModule';
+import IppPrintModule from '../utils/IppPrintModule';
+import { StorageService } from '../utils/storage';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 
@@ -315,6 +318,12 @@ const WebViewComponent = forwardRef<WebViewComponentRef, WebViewComponentProps>(
       return;
     }
     window.__FREEKIOSK_INITIALIZED__ = true;
+
+    // FreeKiosk silent-print bridge marker. A page (e.g. acomfence-pos) feature-detects this
+    // to send { type: 'silentPrint', id, pdfBase64, filename, copies } via
+    // window.ReactNativeWebView.postMessage and listen for a 'fk-print-result' event back.
+    // See docs/silent-printing-and-mtls.md for the full contract.
+    window.__FREEKIOSK_SILENT_PRINT__ = true;
 
     // ===== Web page zoom (#188) =====
     // CSS zoom, but the target element differs:
@@ -709,6 +718,48 @@ const WebViewComponent = forwardRef<WebViewComponentRef, WebViewComponentProps>(
 
   const combinedInjectedJavaScript = injectedJavaScript + getKeyboardModeScript();
 
+  // Ack a silent-print outcome back to the page via a 'fk-print-result' event.
+  // Uses the double-JSON.stringify + JSON.parse idiom (same as the TTS bridge) so any
+  // id/error string is safely escaped when injected into the page.
+  const ackSilentPrint = (id: unknown, ok: boolean, errorCode: string | null): void => {
+    const payload = JSON.stringify({ id: id ?? null, ok, error: errorCode });
+    const safe = JSON.stringify(payload);
+    webViewRef.current?.injectJavaScript(
+      `window.dispatchEvent(new MessageEvent('fk-print-result', { data: JSON.parse(${safe}) })); true;`,
+    );
+  };
+
+  // Handle a { type: 'silentPrint', id, pdfBase64, filename, copies } bridge message:
+  // submit the PDF to the configured IPP printer and never open a print dialog.
+  const handleSilentPrint = async (data: any): Promise<void> => {
+    const id = data?.id ?? null;
+    try {
+      const enabled = await StorageService.getSilentPrintEnabled();
+      const address = await StorageService.getSilentPrintAddress();
+      if (!enabled || !address) {
+        ToastAndroid.show('Silent printing is not configured', ToastAndroid.SHORT);
+        ackSilentPrint(id, false, 'NO_PRINTER');
+        return;
+      }
+      const pdfBase64: string = data?.pdfBase64 || '';
+      if (!pdfBase64) {
+        ackSilentPrint(id, false, 'BAD_PDF');
+        return;
+      }
+      const port = await StorageService.getSilentPrintPort();
+      const defaultCopies = await StorageService.getSilentPrintCopies();
+      const copies = Number.isFinite(data?.copies) && data.copies > 0 ? data.copies : defaultCopies;
+
+      await IppPrintModule.printPdf(pdfBase64, address, port, copies);
+      ackSilentPrint(id, true, null);
+    } catch (err: any) {
+      const code: string = err?.code || 'IPP_ERROR';
+      console.error('[WebView] Silent print failed:', code, err?.message);
+      ToastAndroid.show(`Print failed: ${code.replace(/_/g, ' ').toLowerCase()}`, ToastAndroid.LONG);
+      ackSilentPrint(id, false, code);
+    }
+  };
+
   // Gestion des messages venant de la webview
   const onMessageHandler = (event: any) => {
     const message = event.nativeEvent.data;
@@ -753,6 +804,10 @@ const WebViewComponent = forwardRef<WebViewComponentRef, WebViewComponentProps>(
           PrintModule.printWebView(data.title || 'FreeKiosk Print', data.paperSize || 'A4')
             .then(() => console.log('[WebView] Print job started'))
             .catch((err: any) => console.error('[WebView] Print failed:', err));
+        } else if (data.type === 'silentPrint') {
+          // Silent driverless (IPP) print for unattended kiosks — no OS dialog.
+          // Acks the page via a 'fk-print-result' event and toasts on failure.
+          handleSilentPrint(data);
         } else if (data.type === 'PDF_VIEWER_CLOSE') {
           // User closed PDF viewer, go back to previous page
           if (webViewRef.current) {

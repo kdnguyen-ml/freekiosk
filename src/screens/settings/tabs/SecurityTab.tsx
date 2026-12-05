@@ -14,6 +14,7 @@ import {
   SettingsButton,
   SettingsModeSelector,
   UrlListEditor,
+  ClientCertSection,
 } from '../../../components/settings';
 import { Colors, Spacing, Typography } from '../../../theme';
 
@@ -684,6 +685,9 @@ const SecurityTab: React.FC<SecurityTabProps> = ({
           {(displayMode === 'webview' || displayMode === 'media_player') && volumeUp5TapEnabled && `\n• Or press Volume Up/Down ${returnTapCount || '5'} times rapidly`}
         </Text>
       </SettingsSection>
+
+      {/* mTLS client certificate — WebView kiosks that load mutual-TLS-gated sites */}
+      {displayMode === 'webview' && <ClientCertSection />}
     </View>
   );
 };

@@ -21,6 +21,16 @@ object DebugLog {
         if (DEBUG) Log.w(tag, msg)
     }
 
+    /**
+     * Always logged, including in release builds. Reserved for the small number of events that
+     * must stay diagnosable in production — currently the boot-lock path, which runs before
+     * React Native exists and therefore has no other way to report what it is doing. Using [d]
+     * there meant a stuck boot produced literally no logcat output in a release APK.
+     */
+    fun always(tag: String, msg: String) {
+        Log.i(tag, msg)
+    }
+
     // Always log errors in production but without sensitive details
     fun errorProduction(tag: String, msg: String) {
         // Temporairement: toujours afficher le message complet pour debug

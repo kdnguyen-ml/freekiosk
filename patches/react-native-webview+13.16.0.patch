@@ -97,7 +97,7 @@ index 07f73fd..275f2cd 100644
  
      private PermissionAwareActivity getPermissionAwareActivity() {
 diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
-index 0287e1c..88d1fa8 100644
+index 0287e1c..f5cbb7d 100644
 --- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
 +++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
 @@ -1,9 +1,11 @@
@@ -112,16 +112,17 @@ index 0287e1c..88d1fa8 100644
  import android.os.SystemClock;
  import android.util.Log;
  import android.webkit.HttpAuthHandler;
-@@ -13,6 +15,8 @@ import android.webkit.WebResourceRequest;
+@@ -13,6 +15,9 @@ import android.webkit.WebResourceRequest;
  import android.webkit.WebResourceResponse;
  import android.webkit.WebView;
  import android.webkit.WebViewClient;
 +import android.content.SharedPreferences;
 +import android.content.Context;
++import android.webkit.ClientCertRequest;
  
  import androidx.annotation.Nullable;
  import androidx.annotation.RequiresApi;
-@@ -25,6 +29,7 @@ import com.facebook.react.bridge.ReadableArray;
+@@ -25,6 +30,7 @@ import com.facebook.react.bridge.ReadableArray;
  import com.facebook.react.bridge.WritableMap;
  import com.facebook.react.uimanager.ThemedReactContext;
  import com.facebook.react.uimanager.UIManagerHelper;
@@ -129,7 +130,7 @@ index 0287e1c..88d1fa8 100644
  import com.reactnativecommunity.webview.events.SubResourceErrorEvent;
  import com.reactnativecommunity.webview.events.TopHttpErrorEvent;
  import com.reactnativecommunity.webview.events.TopLoadingErrorEvent;
-@@ -35,14 +40,28 @@ import com.reactnativecommunity.webview.events.TopShouldStartLoadWithRequestEven
+@@ -35,14 +41,28 @@ import com.reactnativecommunity.webview.events.TopShouldStartLoadWithRequestEven
  import android.webkit.CookieManager;
  import android.webkit.CookieSyncManager;
  
@@ -158,7 +159,7 @@ index 0287e1c..88d1fa8 100644
      protected @Nullable RNCBasicAuthCredential basicAuthCredential = null;
  
      public void setBasicAuthCredential(@Nullable RNCBasicAuthCredential credential) {
-@@ -86,10 +105,136 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -86,10 +106,136 @@ public class RNCWebViewClient extends WebViewClient {
        super.onPageStarted(webView, url, favicon);
        mLastLoadFailed = false;
  
@@ -295,10 +296,28 @@ index 0287e1c..88d1fa8 100644
      @Override
      public boolean shouldOverrideUrlLoading(WebView view, String url) {
          final RNCWebView rncWebView = (RNCWebView) view;
-@@ -155,25 +300,38 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -155,25 +301,56 @@ public class RNCWebViewClient extends WebViewClient {
          super.onReceivedHttpAuthRequest(view, handler, host, realm);
      }
  
++    // FreeKiosk: pluggable resolver for the mTLS client-certificate challenge. The app module
++    // (which owns the keystore) registers an implementation; this library only knows the
++    // interface, preserving the app -> library dependency direction. See ClientCertModule.
++    public interface ClientCertResolver {
++        void resolve(WebView view, ClientCertRequest request);
++    }
++    public static volatile ClientCertResolver clientCertResolver = null;
++
++    @Override
++    public void onReceivedClientCertRequest(WebView view, ClientCertRequest request) {
++        ClientCertResolver resolver = clientCertResolver;
++        if (resolver != null) {
++            resolver.resolve(view, request);
++        } else {
++            request.ignore();
++        }
++    }
++
 +    /**
 +     * Returns true if the SSL error originates from the main frame rather than a sub-resource.
 +     * Handles three cases:
@@ -344,7 +363,7 @@ index 0287e1c..88d1fa8 100644
          switch (code) {
              case SslError.SSL_DATE_INVALID:
                  description = "The date of the certificate is invalid";
-@@ -200,26 +358,230 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -200,26 +377,230 @@ public class RNCWebViewClient extends WebViewClient {
  
          description = descriptionPrefix + description;
  
@@ -587,7 +606,7 @@ index 0287e1c..88d1fa8 100644
      public void onReceivedSubResourceSslError(
        WebView webView,
        int errorCode,
-@@ -314,8 +676,6 @@ public class RNCWebViewClient extends WebViewClient {
+@@ -314,8 +695,6 @@ public class RNCWebViewClient extends WebViewClient {
      protected WritableMap createWebViewEvent(WebView webView, String url) {
          WritableMap event = Arguments.createMap();
          event.putDouble("target", RNCWebViewWrapper.getReactTagFromWebView(webView));

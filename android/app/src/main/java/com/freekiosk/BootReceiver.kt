@@ -103,14 +103,23 @@ class BootReceiver : BroadcastReceiver() {
             // We instead read the DE SharedPreferences flag that was saved on the previous
             // BOOT_COMPLETED and is still readable because DE storage is always unlocked.
             if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
-                // #199 — When screen-lock compatibility is opt-in ON *and* a secure lock screen is
-                // actually set, do NOT fast-boot-lock: let the secure keyguard own the boot so the
-                // user can enter their password (CE then unlocks) and FreeKiosk starts cleanly at
-                // BOOT_COMPLETED. Without this, the kiosk lock-task fights the secure keyguard here
-                // and the device can dead-loop. Gated on both conditions → zero change when the
-                // setting is off or no screen-lock is configured.
-                val compatActive = readScreenLockCompatFlag(context) && isDeviceSecure(context)
-                if (readDeBootFlag(context) && !compatActive) {
+                // #199 — A secure lock screen must own the boot. BootLockActivity draws over the
+                // keyguard (FLAG_SHOW_WHEN_LOCKED + FLAG_DISMISS_KEYGUARD) and enters lock-task, so
+                // if it starts here the user can never reach PIN entry. On an FBE device CE storage
+                // then never unlocks, and MainActivity — which is NOT directBootAware — stays
+                // permanently unresolvable: startActivity() throws ActivityNotFoundException on
+                // every retry and the device sits on "Starting kiosk…" forever.
+                //
+                // This deferral used to be gated on the opt-in screen-lock-compatibility setting,
+                // which defaults to false — so every operator who set a device PIN hit the deadlock.
+                // The keyguard requirement is not a preference, so it is no longer optional: if a
+                // secure credential is set we always defer, and FreeKiosk starts at BOOT_COMPLETED
+                // (which on FBE fires only after the user unlocks, so CE is available by then).
+                //
+                // Nothing is lost security-wise: during that window the device is held by the
+                // secure keyguard, which is a stronger gate than lock-task.
+                val deviceSecure = isDeviceSecure(context)
+                if (readDeBootFlag(context) && !deviceSecure) {
                     DebugLog.d("BootReceiver", "LOCKED_BOOT: DE flag=true — launching BootLockActivity immediately")
                     try {
                         val lockIntent = Intent(context, BootLockActivity::class.java)
@@ -119,8 +128,8 @@ class BootReceiver : BroadcastReceiver() {
                     } catch (e: Exception) {
                         DebugLog.errorProduction("BootReceiver", "BootLockActivity failed at LOCKED_BOOT: ${e.message}")
                     }
-                } else if (compatActive) {
-                    DebugLog.d("BootReceiver", "LOCKED_BOOT: screen-lock compatibility active + device secure — deferring to the keyguard; FreeKiosk will start at BOOT_COMPLETED")
+                } else if (deviceSecure) {
+                    BootTrace.log("BootReceiver", "LOCKED_BOOT: secure lock screen set — deferring to the keyguard; FreeKiosk will start at BOOT_COMPLETED once the user unlocks")
                 } else {
                     DebugLog.d("BootReceiver", "LOCKED_BOOT: DE flag=false — skipping BootLockActivity")
                 }
@@ -147,11 +156,10 @@ class BootReceiver : BroadcastReceiver() {
             updateScreenLockCompatFlag(context, compatSetting)
 
             // Persist current "fast boot lock" eligibility to DE storage for next boot.
-            // When compatibility mode is on AND a secure screen-lock is set, suppress fast-boot-lock
-            // so we don't fight the secure keyguard at boot; FreeKiosk still starts via the normal
-            // path below (this BOOT_COMPLETED fires after the user unlocks). Off → unchanged.
-            val screenLockCompatActive = compatSetting && isDeviceSecure(context)
-            val fastLock = shouldUseFastBootLock(context) && !screenLockCompatActive
+            // A secure screen-lock always suppresses fast-boot-lock (see the LOCKED_BOOT branch
+            // above): the keyguard owns the boot, and racing it deadlocks the device. FreeKiosk
+            // still starts via the normal path below, which runs after the user has unlocked.
+            val fastLock = shouldUseFastBootLock(context) && !isDeviceSecure(context)
             updateDeBootFlag(context, fastLock)
 
             // ── #98 fix: launch BootLockActivity IMMEDIATELY if Device Owner + kiosk ──
